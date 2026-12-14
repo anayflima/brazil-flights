@@ -1,0 +1,35 @@
+name: Append verified fares
+on:
+  workflow_dispatch:
+    inputs:
+      payload:
+        description: Verified daily snapshot (gzip base64 JSON)
+        required: true
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Append validated fare data
+        env:
+          FARES: ${{ inputs.payload }}
+        shell: python
+        run: |
+          import base64,datetime,gzip,io,json,os,pathlib,subprocess
+          p=pathlib.Path('data.json'); d=json.loads(p.read_text())
+          with gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(os.environ['FARES'],validate=True))) as z: raw=z.read(64001)
+          assert len(raw)<=64000
+          x=json.loads(raw); h=x['snapshot']; date=h['date']
+          assert str(datetime.date.fromisoformat(date))==date and date>d['updated'] and h['scope']=='nonstop'
+          assert set(h['s'])=={s['k'] for s in d['searches']}
+          for r in h['s'].values():
+              assert 0<len(r['opts'])<=100
+              for o in r['opts']: assert o['s']==0 and 0<o['p']<100000 and o['r'] and o['u'].startswith('https://')
+          assert set(x['rates'])==set(d['rates']) and x['rates']['CHF']==1 and all(0<v<1000 for v in x['rates'].values())
+          d.update(updated=date,rates=x['rates'],rate_date=x['rate_date']); d['days'].append(h)
+          p.write_text(json.dumps(d,ensure_ascii=False,separators=(',',':')))
+          def git(*a): subprocess.run(['git',*a],check=True)
+          git('config','user.name','blue-bot'); git('config','user.email','blue-bot@users.noreply.github.com')
+          git('add','--','data.json'); git('commit','-m','Update Foz and Maceió nonstop fares for '+date); git('push','origin','HEAD:main')
